@@ -6,12 +6,14 @@
 |---|---|---|---|
 | 1 · NumPy filters and a basic CNN | [cnn_part1.py](cnn_part1.py) | [cnn_part1.ipynb](cnn_part1.ipynb) | [Model card](MODEL_CARD.md) |
 | 2 · Residual CNNs, transfer learning and Grad-CAM | [cnn_part2.py](cnn_part2.py) | [cnn_part2.ipynb](cnn_part2.ipynb) | [Model comparison](results/part2_scores.csv) |
+| 3A · Text classification and gate ablation | [part3a_ag_news.py](part3a_ag_news.py) | [part3a_ag_news.ipynb](part3a_ag_news.ipynb) | [AG News scores](results/news_scores.csv) |
+| 3B · NumPy RNN and spoken digits | [part3b_spoken_digits.py](part3b_spoken_digits.py) | [part3b_spoken_digits.ipynb](part3b_spoken_digits.ipynb) | [Gradient check](results/rnn_gradients.csv) |
 
-## Running either program
+## Run the programs
 
 ### Google Colab
 
-Upload the notebook for the chosen part to [Colab](https://colab.research.google.com/). Select **Runtime → Change runtime type → GPU** if available, then choose **Runtime → Run all**. Each notebook contains its own code and uses Colab's installed PyTorch and torchvision.
+Upload any notebook from the table to [Colab](https://colab.research.google.com/) and choose **Runtime → Run all**. For Parts 1, 2 and 3A, a GPU is recommended. Part 3B runs on the CPU. Each notebook is self-contained and includes the outputs from a completed run.
 
 ### Local Python
 
@@ -23,11 +25,18 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Run `python cnn_part1.py` for the first program or `python cnn_part2.py` for the second. Both use CUDA when available and run on the CPU otherwise. The first run needs internet access for the dataset, model card and pretrained weights. If a plot opens in a separate window, close it to continue. Outputs go in `results/`.
+Run the command for the chosen exercise.
 
-Run `python -m unittest -v` for 11 offline checks, including PyTorch parity, residual addition, frozen batch normalization and class-specific heatmaps.
+| Exercise | Command |
+|---|---|
+| 1 | `python cnn_part1.py` |
+| 2 | `python cnn_part2.py` |
+| 3A | `python part3a_ag_news.py` |
+| 3B | `python part3b_spoken_digits.py` |
 
-Both programs use the same balanced CIFAR-10 subset. There are 10,000 training images, 2,000 validation images and 2,000 test images. Test results are reported after selecting each model by validation accuracy.
+The first run needs internet access for the data and pretrained weights. Close each plot window to continue if a local window opens. Figures and tables are stored in [results](results). Run `python -m unittest -v` for 18 offline checks.
+
+Parts 1 and 2 use the same balanced CIFAR-10 subset of 10,000 training, 2,000 validation and 2,000 test images. The programs choose checkpoints by validation accuracy and keep the test examples out of training.
 
 ## Part 1 · From image filters to CIFAR-10 classification
 
@@ -111,6 +120,60 @@ The overlay is a coarse indication of supporting regions. Each panel has its own
 
 The reference run used Python 3.12, PyTorch 2.8.0 (CPU) and torchvision 0.23.0.
 
+## Part 3A · AG News text classification
+
+[Python program](part3a_ag_news.py) · [Notebook with outputs](part3a_ag_news.ipynb) · [Training history](results/news_history.csv)
+
+The goal is to measure whether short phrases and a learned gate help classify a news article as World, Sports, Business or Sci/Tech. The vocabulary contains 20,000 entries fitted only on the 112,000 training articles. The experiment reserves 8,000 articles for validation and uses all 7,600 official test articles. Each model sees the first 64 tokens with right padding excluded from pooling.
+
+The mean baseline averages word vectors. The multi-kernel CNN has 32 filters at each width of 3, 4 and 5 words. Global max-pooling supplies 96 features to its classifier.
+
+### Extension and ablation
+
+A second convolution predicts a gate for every window and channel. The multiplier `2 × sigmoid(g)` starts at one because the gate weights and biases are zero. It can later suppress or amplify each response. The control CNN removes the gating branch. Both CNNs start with the same embeddings, feature filters and classifier. They train separately with identical minibatch order and the same four-epoch budget.
+
+| Model | Parameters | Selected epoch | Test accuracy | Macro-F1 |
+|---|---:|---:|---:|---:|
+| Mean embedding | 960,196 | 3 | 91.64% | 91.63% |
+| Multi-kernel CNN | 978,916 | 2 | 89.87% | 89.86% |
+| Gated CNN | 997,444 | 4 | 89.83% | 89.82% |
+
+**The gate produced no overall improvement in this run.** The gated CNN classified 6,827 articles correctly, three fewer than the ordinary CNN. The difference was −0.04 percentage points. Recall rose for Business and fell for World. The mean embedding had the highest overall accuracy. One seed is insufficient to establish a consistent advantage for any approach.
+
+![Validation accuracy and test recall by news topic](results/news_ablation.png)
+
+## Part 3B · Backpropagation through time and spoken digits
+
+[Python program](part3b_spoken_digits.py) · [Notebook with outputs](part3b_spoken_digits.ipynb) · [Part 3 tests](test_part3.py)
+
+### Prepared speech sequences
+
+The first run downloads FSDD v1.0.10 and prepares `data/fsdd_v1_0_10_mfcc.npz`. Subsequent runs reuse it. The archive stores 13 mel-frequency cepstral coefficients per frame, variable sequence lengths and labels. Each 25 ms window advances by 10 ms. Normalization uses training frames only.
+
+| Repetitions per speaker and digit | Split | Examples |
+|---|---|---:|
+| 10–49 | Training | 2,400 |
+| 5–9 | Validation | 300 |
+| 0–4 | Official test | 300 |
+
+### RNN and gradient verification
+
+The NumPy RNN computes `h[t] = tanh(x[t] @ Wx + h[t−1] @ Wh + bh)` with 64 hidden units. A mask excludes padding. The mean of the valid states feeds a ten-class softmax. Backpropagation through time adds the direct gradient from the classifier to the gradient coming through the next state. It accumulates gradients for the shared weights at each step.
+
+Central differences verified all 47 scalar parameters of a small double-precision model with two unequal sequence lengths. The largest per-tensor relative L2 error was **9.47 × 10⁻¹¹**. The tolerance was 10⁻⁶. [Gradient results](results/rnn_gradients.csv) · [Training history](results/rnn_history.csv)
+
+### Hidden-state evolution and performance
+
+The figure follows a recording of the digit seven across 62 frames. The top panel shows the MFCCs, the middle panel shows 64 hidden activations, and the bottom panel tracks three units that change strongly over time.
+
+![MFCCs and changing hidden activations for a spoken seven](results/hidden_states.png)
+
+Epoch 19 achieved 94.67% validation accuracy. The selected model correctly classified **289 of 300 recordings (96.33%)**. Five of the eleven errors were eights classified as sixes. All six speakers occur in every split. This result measures recognition of new recordings from familiar speakers.
+
+![Test confusion matrix for spoken digits](results/digits_confusion.png)
+
+**Data credit.** [Free Spoken Digit Dataset v1.0.10](https://github.com/Jakobovski/free-spoken-digit-dataset/tree/v1.0.10) by Zohar Jackson and contributors, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The program transforms the audio into MFCC sequences. Those derived data retain the same licence.
+
 ## References
 
 - [CIFAR-10 dataset on the Hugging Face Hub](https://huggingface.co/datasets/uoft-cs/cifar10)
@@ -120,3 +183,6 @@ The reference run used Python 3.12, PyTorch 2.8.0 (CPU) and torchvision 0.23.0.
 - [He et al. · Deep Residual Learning for Image Recognition](https://arxiv.org/abs/1512.03385)
 - [MobileNetV3 Small weights and preprocessing](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.mobilenet_v3_small.html)
 - [Selvaraju et al. · Grad-CAM](https://arxiv.org/abs/1610.02391)
+- [AG News on the Hugging Face Hub](https://huggingface.co/datasets/fancyzhx/ag_news)
+- [Kim · Convolutional Neural Networks for Sentence Classification](https://arxiv.org/abs/1408.5882)
+- [Dauphin et al. · Language Modeling with Gated Convolutional Networks](https://arxiv.org/abs/1612.08083)
