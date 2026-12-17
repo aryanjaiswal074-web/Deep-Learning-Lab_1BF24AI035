@@ -4,3 +4,4 @@ torch
 datasets
 huggingface_hub
 pillow
+torchvision
