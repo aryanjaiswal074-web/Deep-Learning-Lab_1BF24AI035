@@ -77,19 +77,19 @@ The network recognized 169 of 200 ships. It predicted “cat” for 41 dogs and 
 
 ### CIFAR-10 data
 
-[Load CIFAR-10 with torchvision](cnn_part2.py#L36-L42) · [Select balanced subsets](cnn_part2.py#L58-L86) · [Train the four models](cnn_part2.py#L348-L361)
+[Load CIFAR-10 with torchvision](cnn_part2.py#L36-L42) · [Select balanced subsets](cnn_part2.py#L58-L86) · [Train the four models](cnn_part2.py#L377-L395)
 
 Q2 uses `torchvision.datasets.CIFAR10`. Each class contributes 1,000 training images and 200 validation images from the official training split, plus 200 images from the test split. ImageNet supplies the pretrained MobileNetV3 weights. Both comparisons use CIFAR-10 for training, validation and testing.
 
 For Q2 alone, install `python -m pip install torch torchvision numpy matplotlib pillow` and run `python cnn_part2.py`.
 
-The saved Q2 figures and scores document the earlier CIFAR-10 run, before the loader change. Running the script or notebook regenerates them with torchvision.
+Part 1 implements [convolution and pooling in NumPy](cnn_part1.py#L86-L115) and trains a [basic CNN](cnn_part1.py#L156-L180). Part 2 tests [identity shortcuts](cnn_part2.py#L134-L171) and [two ways to train MobileNetV3 Small](cnn_part2.py#L175-L202). The seven CIFAR-10 photos below are unique to the Part 2 figures.
 
 ### Training design
 
 Both experiments use random training crops with four pixels of reflection padding and a 50% chance of horizontal flipping. Validation and test images receive no random transformations. Each pair starts with identical weights and uses the same batch order and augmentation draws.
 
-![One training image and three augmented views](results/augmentation.png)
+![Horizontal flips and random crops on a bird and a red truck](results/augmentation.png)
 
 **Experiment A · Skip connections**
 
@@ -103,30 +103,30 @@ MobileNetV3 Small starts with ImageNet weights and a new ten-class linear classi
 
 | Model | Trainable parameters | Selected epoch | Validation | Test |
 |---|---:|---:|---:|---:|
-| Plain | 105,442 | 5 | 60.10% | 61.70% |
-| Residual | 105,442 | 5 | 62.50% | 63.25% |
-| Frozen | 5,770 | 4 | 80.05% | 79.80% |
-| Partial | 356,314 | 4 | 83.35% | 83.70% |
+| Plain | 105,442 | 5 | 62.50% | 61.05% |
+| Residual | 105,442 | 5 | 62.55% | 61.50% |
+| Frozen | 5,770 | 4 | 82.20% | 78.50% |
+| Partial | 356,314 | 3 | 86.30% | 83.75% |
 
-Adding residual connections increased test accuracy by **1.55 percentage points**. Unfreezing the final two MobileNet modules increased test accuracy by **3.90 percentage points**. Compare each pair separately because the two experiments use different starting weights, input sizes and training budgets. These are single runs with seed 42.
+Adding residual connections increased test accuracy by **0.45 percentage points**. Unfreezing the final two MobileNet modules increased test accuracy by **5.25 percentage points**. Compare each pair separately because the two experiments use different starting weights, input sizes and training budgets. These are single runs with seed 42.
 
-![Validation accuracy by epoch for the two controlled comparisons](results/part2_comparison.png)
+![Test accuracy of each pair of models on 2,000 CIFAR-10 images](results/part2_comparison.png)
 
-The circles identify the selected epochs. [Epoch history](results/part2_history.csv) · [Final metrics](results/part2_scores.csv)
+[Epoch history](results/part2_history.csv) · [Final metrics](results/part2_scores.csv)
 
 ### What the networks respond to
 
-The first row shows early 32 × 32 feature maps. Some reproduce the outline of the truck. The final 8 × 8 maps respond more broadly near the front of the vehicle. Each row displays the four channels with greatest spatial variation.
+The airplane’s outline is visible in the 32 × 32 maps after the first ReLU. Block 1 preserves its diagonal shape at 16 × 16. Block 3 produces broader patches at 8 × 8. Each column shows the three channels with the greatest spatial variation at that depth.
 
-![Early and late feature maps of a truck](results/feature_maps.png)
+![Airplane feature maps at three depths in the residual CNN](results/feature_maps.png)
 
-Grad-CAM averages the gradients of the predicted class score across each final feature map, weights the maps by those averages and keeps positive responses. The first column shows test images. The other columns explain each model's own prediction.
+[Grad-CAM](cnn_part2.py#L329-L374) weights the final feature maps by the average gradient of the predicted class score, then retains the positive responses. The first column shows the true class. Each of the other four columns explains a model’s prediction for the same image. A red × marks a mistake.
 
-![Predicted-class explanations for the residual and transfer models](results/grad_cam.png)
+![Grad-CAM for four models on a cat, ship, deer and bird](results/grad_cam.png)
 
-The three models all predict “horse” in the last row. The frozen model also highlights the ground, while the partially fine-tuned model concentrates more on the horse’s head. This example shows how two correct predictions can rely on different image regions.
+The frozen model labelled the cat as a dog. Partial fine-tuning gave the correct label for this image. In the deer row, the plain CNN predicted deer and the residual CNN predicted bird. The residual model’s small overall advantage still leaves individual cases where the plain model succeeds and the residual model fails.
 
-The overlay is a coarse indication of supporting regions. Each panel has its own scale, so brightness cannot be read as confidence. The rendered maps start from 8 × 8 locations in the residual CNN and 4 × 4 locations in MobileNet.
+Each overlay has its own scale, so brightness cannot be read as confidence. The two CNNs produce 8 × 8 maps and MobileNet produces 4 × 4 maps before upsampling.
 
 The reference run used Python 3.12, PyTorch 2.8.0 (CPU) and torchvision 0.23.0.
 

@@ -99,14 +99,27 @@ def prepare(x, mobile):
     return x.contiguous(memory_format=torch.channels_last)
 
 
-def show_augmentation(train):
-    original = train.tensors[0][0]
-    fig, axes = plt.subplots(1, 4, figsize=(9, 2.6), layout="constrained")
-    for i, ax in enumerate(axes):
-        image = original if i == 0 else AUGMENT(original)
-        ax.imshow(image.permute(1, 2, 0), interpolation="nearest")
-        ax.set_title("Original" if i == 0 else f"Training view {i}")
-        ax.axis("off")
+def example(split, names, label, number):
+    """Pick a numbered example within a class, counting from 1, before augmentation."""
+    images, labels = split.tensors
+    indices = (labels == names.index(label)).nonzero(as_tuple=True)[0]
+    return images[indices[number - 1]]
+
+
+def show_augmentation(train, names):
+    fig, axes = plt.subplots(2, 4, figsize=(8, 4.4), layout="constrained")
+    fig.suptitle("CIFAR-10 training views", fontsize=15, weight="bold")
+    for ax, title in zip(axes[0], ["Original", "Horizontal flip", "Random crop", "Crop + flip"]):
+        ax.set_title(title, fontsize=11)
+    for row, (label, number) in zip(axes, [("bird", 10), ("truck", 4)]):
+        image = example(train, names, label, number)
+        crop = AUGMENT.transforms[0](image)
+        views = [image, image.flip(-1), crop, crop.flip(-1)]
+        for ax, view in zip(row, views):
+            ax.imshow(view.permute(1, 2, 0), interpolation="nearest")
+            ax.set(xticks=[], yticks=[])
+            ax.set_frame_on(False)
+        row[0].set_ylabel(label.capitalize(), weight="bold")
     save_plot(fig, "augmentation.png")
 
 
@@ -250,7 +263,7 @@ def compare(models, train, val, test, epochs):
     return histories, scores
 
 
-# 5. Plot the learning curves and save the measured results.
+# 5. Compare test accuracy and save the per-epoch measurements.
 def report(history, scores):
     OUTPUT.mkdir(exist_ok=True)
     for filename, header, rows in [
@@ -264,41 +277,51 @@ def report(history, scores):
             writer.writerow(header)
             writer.writerows(rows)
 
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
-    colors = ["#265696", "#b34a19"]
-    for ax, pair, title in zip(axes, [scores[:2], scores[2:]],
-                               ["Skip connections", "MobileNetV3 Small"]):
-        for color, score in zip(colors, pair):
-            name = score[0]
-            values = [row[-1] for row in history if row[0] == name]
-            epochs = list(range(1, len(values) + 1))
-            ax.plot(epochs, values, "o-", color=color,
-                    label=f"{name}  |  test {score[-1]:.2f}%")
-            ax.scatter(score[2], score[3], s=130, facecolors="none", edgecolors=color)
-        ax.set(title=title, xlabel="Epoch", ylabel="Validation accuracy (%)", xticks=epochs)
-        ax.grid(alpha=0.2)
-        ax.legend(fontsize=9, loc="lower right")
+    fig, axes = plt.subplots(2, 1, figsize=(8.3, 4.8), layout="constrained")
+    fig.suptitle("CIFAR-10  /  Test accuracy on 2,000 images", fontsize=15, weight="bold")
+    for ax, pair, title, labels in [
+        (axes[0], scores[:2], "A    Skip connections", ["Plain CNN", "Residual CNN"]),
+        (axes[1], scores[2:], "B    MobileNetV3 Small", ["Frozen features", "Partial fine-tuning"]),
+    ]:
+        values = [row[-1] for row in pair]
+        bars = ax.barh([1, 0], values, height=0.64, color=["#445777", "#007569"])
+        ax.bar_label(bars, fmt="%.2f%%", padding=6, weight="bold")
+        ax.set_yticks([1, 0], labels)
+        ax.set(xlim=(0, 102), xticks=range(0, 101, 20))
+        ax.set_title(title, loc="left", fontsize=12, weight="bold", pad=9)
+        delta = values[1] - values[0]
+        ax.set_title(f"{delta:+.2f} percentage points", loc="right", fontsize=11,
+                     color="#006857", pad=9)
+        ax.set_axisbelow(True)
+        ax.grid(axis="x", color="#dbe2e8")
+        ax.spines[:].set_visible(False)
+        ax.tick_params(length=0, pad=6)
     save_plot(fig, "part2_comparison.png")
 
 
-# 6. Compare early and late channels in the trained residual network.
+# 6. Inspect the same image at three depths in the trained residual CNN.
 def show_features(model, image, label):
     model.eval()
     with torch.no_grad():
         x = prepare(image.unsqueeze(0).to(DEVICE), mobile=False)
         early = model.features[:2](x)
-        late = model.features[2:](early)
-    fig, axes = plt.subplots(2, 5, figsize=(10, 4.5), layout="constrained")
-    for row, maps, title in zip(axes, [early[0], late[0]], ["Early", "Late"]):
-        row[0].imshow(image.permute(1, 2, 0))
-        row[0].set_title(f"Input / {label}", fontsize=10)
-        # Select channels with the greatest spatial variation.
-        channels = maps.flatten(1).std(1).topk(4).indices.tolist()
-        for ax, channel in zip(row[1:], channels):
-            ax.imshow(maps[channel].cpu(), cmap="viridis", interpolation="nearest")
-            ax.set_title(f"{title} {channel}  /  {maps.shape[-1]}×{maps.shape[-1]}", fontsize=9)
-        for ax in row:
-            ax.axis("off")
+        middle = model.features[2:4](early)
+        late = model.features[4:](middle)
+    fig, axes = plt.subplots(4, 3, figsize=(7.6, 8.6), layout="constrained")
+    fig.suptitle("Residual CNN  /  Feature maps", fontsize=15, weight="bold")
+    axes[0, 1].imshow(image.permute(1, 2, 0), interpolation="nearest")
+    axes[0, 1].set_title("CIFAR-10 input  ·  " + label)
+    for column, maps, title in zip(axes[1:].T, [early[0], middle[0], late[0]],
+                                   ["First ReLU", "Block 1", "Block 3"]):
+        size = maps.shape[-1]
+        column[0].set_title(f"{title}  ·  {size} × {size}", fontsize=11, weight="bold")
+        channels = maps.flatten(1).std(1).topk(3).indices.tolist()
+        for ax, channel in zip(column, channels):
+            ax.imshow(maps[channel].cpu(), cmap="magma", interpolation="nearest")
+            ax.set_xlabel(f"Channel {channel}", fontsize=9)
+    for ax in axes.flat:
+        ax.set(xticks=[], yticks=[])
+        ax.set_frame_on(False)
     save_plot(fig, "feature_maps.png")
 
 
@@ -324,24 +347,30 @@ def grad_cam(model, x, target=None):
 
 
 def show_grad_cam(models, test, names):
-    images, labels = test.tensors
-    fig, axes = plt.subplots(3, 4, figsize=(9, 7.4), layout="constrained")
-    for row, label in zip(axes, [1, 6, 7]):
-        index = (labels == label).nonzero()[0].item()
-        image = images[index]
+    samples = [("cat", 3), ("ship", 4), ("deer", 10), ("bird", 11)]
+    fig, axes = plt.subplots(len(samples), 5, figsize=(10, 8.9), layout="constrained")
+    fig.suptitle("Grad-CAM  /  Evidence for each prediction", fontsize=15, weight="bold")
+    headers = ["True class", "Plain CNN", "Residual CNN", "Frozen", "Partial"]
+    for ax, title in zip(axes[0], headers):
+        ax.set_title(title, fontsize=11, weight="bold")
+    for row, (label, number) in zip(axes, samples):
+        image = example(test, names, label, number)
         rgb = image.permute(1, 2, 0).numpy()
         row[0].imshow(rgb, interpolation="nearest")
-        row[0].set_title("True / " + names[label], fontsize=10)
+        row[0].set_xlabel(label, weight="bold")
         for ax, (mode, model) in zip(row[1:], models.items()):
-            x = prepare(image.unsqueeze(0).to(DEVICE), mode != "Residual")
+            x = prepare(image.unsqueeze(0).to(DEVICE), mode in ("Frozen", "Partial"))
             heat, predicted = grad_cam(model, x)
             ax.imshow(rgb, extent=(0, 128, 128, 0), interpolation="bilinear")
-            overlay = ax.imshow(heat, cmap="inferno", alpha=0.50, vmin=0, vmax=1,
+            overlay = ax.imshow(heat, cmap="inferno", alpha=0.55, vmin=0, vmax=1,
                                 extent=(0, 128, 128, 0))
-            ax.set_title(f"{mode} / {names[predicted]}", fontsize=10)
+            correct = names[predicted] == label
+            ax.set_xlabel(names[predicted] if correct else names[predicted] + "  ×",
+                          color="#006857" if correct else "#ad3018")
         for ax in row:
-            ax.axis("off")
-    fig.colorbar(overlay, ax=axes, shrink=0.68, label="Relative Grad-CAM response")
+            ax.set(xticks=[], yticks=[])
+            ax.set_frame_on(False)
+    fig.colorbar(overlay, ax=axes, shrink=0.62, label="Relative response within each map")
     save_plot(fig, "grad_cam.png")
 
 
@@ -351,7 +380,7 @@ def main():
     training, testing = load_cifar10()
     train, val, test, names = make_data(training, testing)
     del training, testing
-    show_augmentation(train)
+    show_augmentation(train, names)
 
     plain, residual = scratch_pair()
     h1, s1 = compare({"Plain": plain, "Residual": residual}, train, val, test, CNN_EPOCHS)
@@ -360,9 +389,10 @@ def main():
     h2, s2 = compare({"Frozen": frozen, "Partial": partial}, train, val, test, TRANSFER_EPOCHS)
     report(h1 + h2, s1 + s2)
 
-    images, labels = test.tensors
-    show_features(residual, images[0], names[labels[0].item()])
-    show_grad_cam({"Residual": residual, "Frozen": frozen, "Partial": partial}, test, names)
+    airplane = example(test, names, "airplane", 5)
+    show_features(residual, airplane, "airplane")
+    models = {"Plain": plain, "Residual": residual, "Frozen": frozen, "Partial": partial}
+    show_grad_cam(models, test, names)
 
 
 if __name__ == "__main__":
