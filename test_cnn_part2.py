@@ -1,7 +1,7 @@
 """Offline checks for Part 2. No download or training run is required."""
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import numpy as np
 import torch
@@ -12,6 +12,34 @@ import cnn_part2 as lab
 
 
 class TestResidualAndTransfer(unittest.TestCase):
+    def test_torchvision_cifar10(self):
+        # Small stand-ins exercise the download calls and the real split logic offline.
+        class FakeCIFAR:
+            classes = [str(i) for i in range(10)]
+
+            def __init__(self, count, colour):
+                self.targets = list(range(10)) * count
+                self.data = np.full((len(self), 2, 2, 3), colour, dtype=np.uint8)
+
+            def __len__(self):
+                return len(self.targets)
+
+        raw = (FakeCIFAR(1200, 0), FakeCIFAR(200, 255))
+        with patch.object(lab.datasets, "CIFAR10", side_effect=raw) as load:
+            training, testing = lab.load_cifar10()
+        self.assertEqual(load.call_args_list, [
+            call(root="./data", train=True, download=True),
+            call(root="./data", train=False, download=True),
+        ])
+        train, val, test, classes = lab.make_data(training, testing)
+        self.assertEqual(classes, raw[0].classes)
+        for split, per_class in [(train, 1000), (val, 200), (test, 200)]:
+            x, y = split.tensors
+            self.assertEqual(x.shape, (10 * per_class, 3, 2, 2))
+            self.assertEqual(y.bincount().tolist(), [per_class] * 10)
+            self.assertEqual(split.augment, split is train)
+            self.assertTrue(torch.all(x == (1 if split is test else 0)))
+
     def test_identity_when_residual_branch_is_zero(self):
         x = torch.randn(2, 3, 8, 8)
         for use_skip in [False, True]:

@@ -1,4 +1,4 @@
-"""Deep Learning Lab | 1BF24AI035 | Part 2: residual CNNs and transfer learning."""
+"""Deep Learning Lab | 1BF24AI035 | Q2: Residual CNNs and transfer learning on CIFAR-10."""
 
 import csv
 from copy import deepcopy
@@ -7,11 +7,10 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from datasets import load_dataset
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
-from torchvision import transforms
+from torchvision import datasets, transforms
 from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 
 SEED = 42
@@ -34,7 +33,16 @@ def save_plot(fig, name):
     plt.close(fig)
 
 
-# 1. Reproduce Part 1's balanced subsets. Augment only training images.
+# 1. Load the official CIFAR-10 training and test sets with torchvision.
+def load_cifar10(root="./data"):
+    training = datasets.CIFAR10(root=root, train=True, download=True)
+    testing = datasets.CIFAR10(root=root, train=False, download=True)
+    print(f"CIFAR-10 | {len(training):,} training images | {len(testing):,} test images")
+    print("Classes:", ", ".join(training.classes))
+    return training, testing
+
+
+# Random crops and flips are applied on each training access.
 class Images(TensorDataset):
     def __init__(self, images, labels, augment=False):
         super().__init__(images, labels)
@@ -47,31 +55,35 @@ class Images(TensorDataset):
         return image, label
 
 
-def make_data():
-    data = load_dataset("uoft-cs/cifar10")
-    names = data["train"].features["label"].names
-    train_labels = np.array(data["train"]["label"])
-    test_labels = np.array(data["test"]["label"])
+def make_data(training, testing):
+    """Choose 1,000 train, 200 validation and 200 test images per class."""
     rng = np.random.default_rng(SEED)
+    train_labels = np.asarray(training.targets)
+    test_labels = np.asarray(testing.targets)
     train_ids, val_ids, test_ids = [], [], []
-    for label in range(len(names)):
-        ids = rng.permutation(np.flatnonzero(train_labels == label))
-        train_ids.extend(ids[:1000])
-        val_ids.extend(ids[1000:1200])
-        test_ids.extend(rng.permutation(np.flatnonzero(test_labels == label))[:200])
+    for label in range(10):
+        pool = rng.permutation(np.flatnonzero(train_labels == label))
+        held_out = rng.permutation(np.flatnonzero(test_labels == label))
+        train_ids.extend(pool[:1000])
+        val_ids.extend(pool[1000:1200])
+        test_ids.extend(held_out[:200])
+
     assert set(train_ids).isdisjoint(val_ids)
+    assert (len(train_ids), len(val_ids), len(test_ids)) == (10000, 2000, 2000)
 
-    def subset(split, ids, augment=False):
-        rows = data[split].select(rng.permutation(ids))[:]
-        rgb = np.stack([np.asarray(img.convert("RGB")) for img in rows["img"]])
-        images = torch.from_numpy(rgb).permute(0, 3, 1, 2).float() / 255
-        return Images(images, torch.tensor(rows["label"]), augment)
+    def subset(dataset, indices, augment=False):
+        ids = rng.permutation(indices)
+        # torchvision stores CIFAR-10 as RGB uint8 arrays in NHWC order.
+        pixels = torch.from_numpy(dataset.data[ids]).permute(0, 3, 1, 2)
+        images = pixels.float().div_(255)
+        labels = torch.tensor(np.asarray(dataset.targets)[ids], dtype=torch.long)
+        return Images(images, labels, augment)
 
-    train = subset("train", train_ids, augment=True)
-    val = subset("train", val_ids)
-    test = subset("test", test_ids)
+    train = subset(training, train_ids, augment=True)
+    val = subset(training, val_ids)
+    test = subset(testing, test_ids)
     print(f"Train: {len(train)} | Validation: {len(val)} | Test: {len(test)}")
-    return train, val, test, names
+    return train, val, test, training.classes
 
 
 def prepare(x, mobile):
@@ -336,7 +348,9 @@ def show_grad_cam(models, test, names):
 def main():
     torch.manual_seed(SEED)
     print("Device:", DEVICE)
-    train, val, test, names = make_data()
+    training, testing = load_cifar10()
+    train, val, test, names = make_data(training, testing)
+    del training, testing
     show_augmentation(train)
 
     plain, residual = scratch_pair()

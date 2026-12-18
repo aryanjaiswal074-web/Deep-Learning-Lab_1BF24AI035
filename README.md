@@ -5,7 +5,7 @@
 | Program | Python | Notebook with outputs | Results |
 |---|---|---|---|
 | 1 · NumPy filters and a basic CNN | [cnn_part1.py](cnn_part1.py) | [cnn_part1.ipynb](cnn_part1.ipynb) | [Model card](MODEL_CARD.md) |
-| 2 · Residual CNNs, transfer learning and Grad-CAM | [cnn_part2.py](cnn_part2.py) | [cnn_part2.ipynb](cnn_part2.ipynb) | [Model comparison](results/part2_scores.csv) |
+| 2 · CIFAR-10 with torchvision, residual CNNs and Grad-CAM | [cnn_part2.py](cnn_part2.py) | [cnn_part2.ipynb](cnn_part2.ipynb) | [Model comparison](results/part2_scores.csv) |
 | 3A · Text classification and gate ablation | [part3a_ag_news.py](part3a_ag_news.py) | [part3a_ag_news.ipynb](part3a_ag_news.ipynb) | [AG News scores](results/news_scores.csv) |
 | 3B · NumPy RNN and spoken digits | [part3b_spoken_digits.py](part3b_spoken_digits.py) | [part3b_spoken_digits.ipynb](part3b_spoken_digits.ipynb) | [Gradient check](results/rnn_gradients.csv) |
 
@@ -34,9 +34,9 @@ Run the command for the chosen exercise.
 | 3A | `python part3a_ag_news.py` |
 | 3B | `python part3b_spoken_digits.py` |
 
-The first run needs internet access for the data and pretrained weights. Close each plot window to continue if a local window opens. Figures and tables are stored in [results](results). Run `python -m unittest -v` for 18 offline checks.
+The first run needs internet access for the data and pretrained weights. Close each plot window to continue if a local window opens. Figures and tables are stored in [results](results). Run `python -m unittest -v` for 19 offline checks.
 
-Parts 1 and 2 use the same balanced CIFAR-10 subset of 10,000 training, 2,000 validation and 2,000 test images. The programs choose checkpoints by validation accuracy and keep the test examples out of training.
+Parts 1 and 2 each use a balanced CIFAR-10 subset of 10,000 training, 2,000 validation and 2,000 test images. The programs choose checkpoints by validation accuracy and keep the test examples out of training.
 
 ## Part 1 · From image filters to CIFAR-10 classification
 
@@ -71,9 +71,19 @@ The network recognized 169 of 200 ships. It predicted “cat” for 41 dogs and 
 
 [Epoch metrics](results/history.csv) · [Confusion matrix](results/confusion_matrix.csv) · [Test cases](test_cnn_part1.py)
 
-## Part 2 · Residual CNNs, transfer learning and Grad-CAM
+## Part 2 · CIFAR-10 with torchvision, residual CNNs and Grad-CAM
 
 [Python program](cnn_part2.py) · [Notebook with outputs](cnn_part2.ipynb) · [Test cases](test_cnn_part2.py)
+
+### CIFAR-10 data
+
+[Load CIFAR-10 with torchvision](cnn_part2.py#L36-L42) · [Select balanced subsets](cnn_part2.py#L58-L86) · [Train the four models](cnn_part2.py#L348-L361)
+
+Q2 uses `torchvision.datasets.CIFAR10`. Each class contributes 1,000 training images and 200 validation images from the official training split, plus 200 images from the test split. ImageNet supplies the pretrained MobileNetV3 weights. Both comparisons use CIFAR-10 for training, validation and testing.
+
+For Q2 alone, install `python -m pip install torch torchvision numpy matplotlib pillow` and run `python cnn_part2.py`.
+
+The saved Q2 figures and scores document the earlier CIFAR-10 run, before the loader change. Running the script or notebook regenerates them with torchvision.
 
 ### Training design
 
