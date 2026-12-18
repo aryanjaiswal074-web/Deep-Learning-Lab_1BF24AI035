@@ -5,7 +5,7 @@
 | Program | Python | Notebook with outputs | Results |
 |---|---|---|---|
 | 1 · NumPy filters and a basic CNN | [cnn_part1.py](cnn_part1.py) | [cnn_part1.ipynb](cnn_part1.ipynb) | [Model card](MODEL_CARD.md) |
-| 2 · CIFAR-10 with torchvision, residual CNNs and Grad-CAM | [cnn_part2.py](cnn_part2.py) | [cnn_part2.ipynb](cnn_part2.ipynb) | [Model comparison](results/part2_scores.csv) |
+| 2 · Residual CNNs and transfer learning on CIFAR-10 | [cnn_part2.py](cnn_part2.py) | [cnn_part2.ipynb](cnn_part2.ipynb) | [Model comparison](results/part2_scores.csv) |
 | 3A · Text classification and gate ablation | [part3a_ag_news.py](part3a_ag_news.py) | [part3a_ag_news.ipynb](part3a_ag_news.ipynb) | [AG News scores](results/news_scores.csv) |
 | 3B · NumPy RNN and spoken digits | [part3b_spoken_digits.py](part3b_spoken_digits.py) | [part3b_spoken_digits.ipynb](part3b_spoken_digits.ipynb) | [Gradient check](results/rnn_gradients.csv) |
 
@@ -34,7 +34,7 @@ Run the command for the chosen exercise.
 | 3A | `python part3a_ag_news.py` |
 | 3B | `python part3b_spoken_digits.py` |
 
-The first run needs internet access for the data and pretrained weights. Close each plot window to continue if a local window opens. Figures and tables are stored in [results](results). Run `python -m unittest -v` for 19 offline checks.
+The first run needs internet access for the data and pretrained weights. Close each plot window to continue if a local window opens. Figures and tables are stored in [results](results). Run `python -m unittest -v` for 21 offline checks.
 
 Parts 1 and 2 each use a balanced CIFAR-10 subset of 10,000 training, 2,000 validation and 2,000 test images. The programs choose checkpoints by validation accuracy and keep the test examples out of training.
 
@@ -71,19 +71,21 @@ The network recognized 169 of 200 ships. It predicted “cat” for 41 dogs and 
 
 [Epoch metrics](results/history.csv) · [Confusion matrix](results/confusion_matrix.csv) · [Test cases](test_cnn_part1.py)
 
-## Part 2 · CIFAR-10 with torchvision, residual CNNs and Grad-CAM
+## Part 2 · Residual CNNs and transfer learning on CIFAR-10
 
 [Python program](cnn_part2.py) · [Notebook with outputs](cnn_part2.ipynb) · [Test cases](test_cnn_part2.py)
 
 ### CIFAR-10 data
 
-[Load CIFAR-10 with torchvision](cnn_part2.py#L36-L42) · [Select balanced subsets](cnn_part2.py#L58-L86) · [Train the four models](cnn_part2.py#L377-L395)
+[Download and read CIFAR-10](cnn_part2.py#L34-L89) · [Select balanced subsets](cnn_part2.py#L116-L143) · [Train the four models](cnn_part2.py#L508-L526)
 
-Q2 uses `torchvision.datasets.CIFAR10`. Each class contributes 1,000 training images and 200 validation images from the official training split, plus 200 images from the test split. ImageNet supplies the pretrained MobileNetV3 weights. Both comparisons use CIFAR-10 for training, validation and testing.
+The program downloads the [official CIFAR-10 Python archive](https://cave.cs.toronto.edu/kriz/cifar-10-python.tar.gz) directly from the University of Toronto. It saves the file as `data/cifar-10-python.tar.gz` and verifies its SHA-256 checksum before reading it. Later runs reuse the local file. The archive contains five training batches, a test batch and the class names.
 
-For Q2 alone, install `python -m pip install torch torchvision numpy matplotlib pillow` and run `python cnn_part2.py`.
+Each class contributes 1,000 training images and 200 validation images from the official training split, plus 200 images from the test split. All four models use the same **10,000 training, 2,000 validation and 2,000 test images**. ImageNet supplies only the pretrained MobileNetV3 feature weights.
 
-Part 1 implements [convolution and pooling in NumPy](cnn_part1.py#L86-L115) and trains a [basic CNN](cnn_part1.py#L156-L180). Part 2 tests [identity shortcuts](cnn_part2.py#L134-L171) and [two ways to train MobileNetV3 Small](cnn_part2.py#L175-L202). The seven CIFAR-10 photos below are unique to the Part 2 figures.
+For Q2 alone, install `python -m pip install torch numpy matplotlib` and run `python cnn_part2.py`.
+
+Part 1 implements [convolution and pooling in NumPy](cnn_part1.py#L86-L115) and trains a [basic CNN](cnn_part1.py#L156-L180). Part 2 tests [identity shortcuts](cnn_part2.py#L191-L228) and [two ways to train MobileNetV3 Small](cnn_part2.py#L300-L334). The seven CIFAR-10 photos below are unique to the Part 2 figures.
 
 ### Training design
 
@@ -105,10 +107,14 @@ MobileNetV3 Small starts with ImageNet weights and a new ten-class linear classi
 |---|---:|---:|---:|---:|
 | Plain | 105,442 | 5 | 62.50% | 61.05% |
 | Residual | 105,442 | 5 | 62.55% | 61.50% |
-| Frozen | 5,770 | 4 | 82.20% | 78.50% |
-| Partial | 356,314 | 3 | 86.30% | 83.75% |
+| Frozen | 5,770 | 4 | 82.35% | 78.50% |
+| Partial | 356,314 | 4 | 86.30% | 84.10% |
 
-Adding residual connections increased test accuracy by **0.45 percentage points**. Unfreezing the final two MobileNet modules increased test accuracy by **5.25 percentage points**. Compare each pair separately because the two experiments use different starting weights, input sizes and training budgets. These are single runs with seed 42.
+The plain CNN classified **1,221** of the 2,000 test images correctly. The residual CNN classified **1,230** correctly. The skip connections changed test accuracy from **61.05% to 61.50%** (+0.45 percentage points) while keeping the trainable parameter count at 105,442.
+
+Partial fine-tuning changed MobileNetV3 Small test accuracy from **78.50% to 84.10%** (+5.60 percentage points). It trained 356,314 parameters compared with 5,770 for the frozen model.
+
+These results describe one run with seed 42. Repeating both experiments across several seeds would help assess how consistent the differences are. Compare each pair separately because the two experiments use different starting weights, input sizes and training budgets.
 
 ![Test accuracy of each pair of models on 2,000 CIFAR-10 images](results/part2_comparison.png)
 
@@ -120,15 +126,15 @@ The airplane’s outline is visible in the 32 × 32 maps after the first ReLU. B
 
 ![Airplane feature maps at three depths in the residual CNN](results/feature_maps.png)
 
-[Grad-CAM](cnn_part2.py#L329-L374) weights the final feature maps by the average gradient of the predicted class score, then retains the positive responses. The first column shows the true class. Each of the other four columns explains a model’s prediction for the same image. A red × marks a mistake.
+[Grad-CAM](cnn_part2.py#L460-L505) weights the final feature maps by the average gradient of the predicted class score, then retains the positive responses. The first column shows the true class. Each of the other four columns explains a model’s prediction for the same image. A red × marks a mistake.
 
 ![Grad-CAM for four models on a cat, ship, deer and bird](results/grad_cam.png)
 
-The frozen model labelled the cat as a dog. Partial fine-tuning gave the correct label for this image. In the deer row, the plain CNN predicted deer and the residual CNN predicted bird. The residual model’s small overall advantage still leaves individual cases where the plain model succeeds and the residual model fails.
+In the deer row, the plain CNN predicted deer and the residual CNN predicted bird. A higher overall accuracy can still include errors on images another model classified correctly.
 
 Each overlay has its own scale, so brightness cannot be read as confidence. The two CNNs produce 8 × 8 maps and MobileNet produces 4 × 4 maps before upsampling.
 
-The reference run used Python 3.12, PyTorch 2.8.0 (CPU) and torchvision 0.23.0.
+The reference run used Python 3.12 and PyTorch 2.8.0 on the CPU.
 
 ## Part 3A · AG News text classification
 
@@ -191,7 +197,8 @@ Epoch 19 achieved 94.67% validation accuracy. The selected model correctly class
 - [Hugging Face model cards](https://huggingface.co/docs/huggingface_hub/en/how-to-model-cards)
 - [PyTorch Conv2d](https://docs.pytorch.org/docs/stable/generated/torch.nn.Conv2d.html) and [MaxPool2d](https://docs.pytorch.org/docs/stable/generated/torch.nn.MaxPool2d.html)
 - [He et al. · Deep Residual Learning for Image Recognition](https://arxiv.org/abs/1512.03385)
-- [MobileNetV3 Small weights and preprocessing](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.mobilenet_v3_small.html)
+- [CIFAR-10 dataset and file format](https://www.cs.toronto.edu/~kriz/cifar.html)
+- [Searching for MobileNetV3](https://arxiv.org/abs/1905.02244) and [pretrained MobileNetV3 Small weights](https://download.pytorch.org/models/mobilenet_v3_small-047dcff4.pth)
 - [Selvaraju et al. · Grad-CAM](https://arxiv.org/abs/1610.02391)
 - [AG News on the Hugging Face Hub](https://huggingface.co/datasets/fancyzhx/ag_news)
 - [Kim · Convolutional Neural Networks for Sentence Classification](https://arxiv.org/abs/1408.5882)

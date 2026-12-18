@@ -1,38 +1,72 @@
 """Offline checks for Part 2. No download or training run is required."""
 
+import hashlib
+import io
+import pickle
+import tarfile
+import tempfile
 import unittest
-from unittest.mock import call, patch
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import torch
 from torch import nn
-from torchvision.models import mobilenet_v3_small
 
 import cnn_part2 as lab
 
 
 class TestResidualAndTransfer(unittest.TestCase):
-    def test_torchvision_cifar10(self):
-        # Small stand-ins exercise the download calls and the real split logic offline.
-        class FakeCIFAR:
-            classes = [str(i) for i in range(10)]
+    def test_download_and_read_cifar_batches(self):
+        # A miniature CIFAR archive lets the test check all six batches offline.
+        metadata = {"label_names": [str(i) for i in range(10)]}
+        files = [f"data_batch_{i}" for i in range(1, 6)] + ["test_batch"]
+        contents = {"batches.meta": metadata}
+        for i, name in enumerate(files):
+            rgb = np.repeat(np.array([i, i + 1, i + 2], dtype=np.uint8), 1024)
+            contents[name] = {"data": rgb[None, :], "labels": [i]}
+        buffer = io.BytesIO()
+        with tarfile.open(mode="w:gz", fileobj=buffer) as archive:
+            for name, item in contents.items():
+                data = pickle.dumps(item)
+                info = tarfile.TarInfo("cifar-10-batches-py/" + name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        payload = buffer.getvalue()
+        digest = hashlib.sha256(payload).hexdigest()
 
-            def __init__(self, count, colour):
-                self.targets = list(range(10)) * count
-                self.data = np.full((len(self), 2, 2, 3), colour, dtype=np.uint8)
+        def download(url, path, hash_prefix, progress):
+            self.assertEqual((url, hash_prefix), (lab.CIFAR_URL, digest))
+            Path(path).write_bytes(payload)
 
-            def __len__(self):
-                return len(self.targets)
+        with tempfile.TemporaryDirectory() as root, patch.object(lab, "CIFAR_SHA256", digest):
+            with patch.object(torch.hub, "download_url_to_file", side_effect=download) as fetch:
+                train, test = lab.load_cifar10(root)
+                lab.cifar_archive(root)
+                fetch.assert_called_once()
+            self.assertEqual(train.classes, metadata["label_names"])
+            self.assertEqual(train.data.shape, (5, 3, 32, 32))
+            np.testing.assert_array_equal(train.targets, np.arange(5))
+            np.testing.assert_array_equal(test.targets, [5])
+            np.testing.assert_array_equal(test.data[0, :, 0, 0], [5, 6, 7])
 
-        raw = (FakeCIFAR(1200, 0), FakeCIFAR(200, 255))
-        with patch.object(lab.datasets, "CIFAR10", side_effect=raw) as load:
-            training, testing = lab.load_cifar10()
-        self.assertEqual(load.call_args_list, [
-            call(root="./data", train=True, download=True),
-            call(root="./data", train=False, download=True),
-        ])
-        train, val, test, classes = lab.make_data(training, testing)
-        self.assertEqual(classes, raw[0].classes)
+    def test_invalid_archive_rejected_before_reading(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(pickle, "load") as read:
+            (Path(root) / "cifar-10-python.tar.gz").write_bytes(b"incomplete")
+            with self.assertRaisesRegex(ValueError, "Invalid CIFAR-10 archive"):
+                lab.load_cifar10(root)
+            read.assert_not_called()
+
+    def test_balanced_subsets(self):
+        names = [str(i) for i in range(10)]
+
+        def fake_split(count, value):
+            labels = np.tile(np.arange(10), count)
+            data = np.full((len(labels), 3, 2, 2), value, dtype=np.uint8)
+            return lab.Split(data, labels, names)
+
+        train, val, test, classes = lab.make_data(fake_split(1200, 0), fake_split(200, 255))
+        self.assertEqual(classes, names)
         for split, per_class in [(train, 1000), (val, 200), (test, 200)]:
             x, y = split.tensors
             self.assertEqual(x.shape, (10 * per_class, 3, 2, 2))
@@ -60,7 +94,7 @@ class TestResidualAndTransfer(unittest.TestCase):
 
     def test_augmentation_is_training_only(self):
         x, y = torch.rand(3, 3, 32, 32), torch.arange(3)
-        with patch.object(lab, "AUGMENT", side_effect=lambda z: z.flip(2)) as augment:
+        with patch.object(lab, "augment_image", side_effect=lambda z: z.flip(2)) as augment:
             train, val = lab.Images(x, y, True), lab.Images(x, y)
             torch.testing.assert_close(train[0][0], x[0].flip(2))
             torch.testing.assert_close(val[0][0], x[0])
@@ -68,8 +102,10 @@ class TestResidualAndTransfer(unittest.TestCase):
 
     def test_frozen_and_partial_training(self):
         # Supply the same architecture offline to check which parameters can change.
-        with patch.object(lab, "mobilenet_v3_small", return_value=mobilenet_v3_small(weights=None)):
+        state = lab.MobileNetSmall().state_dict()
+        with patch.object(torch.hub, "load_state_dict_from_url", return_value=state):
             frozen, partial = lab.transfer_pair()
+        torch.testing.assert_close(frozen.features[0][0].weight, state["features.0.0.weight"])
         torch.testing.assert_close(frozen.classifier.weight, partial.classifier.weight)
         for model, mode in [(frozen, "Frozen"), (partial, "Partial")]:
             lab.set_mode(model, mode, True)

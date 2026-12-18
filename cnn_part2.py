@@ -1,6 +1,10 @@
 """Deep Learning Lab | 1BF24AI035 | Q2: Residual CNNs and transfer learning on CIFAR-10."""
 
 import csv
+import hashlib
+import pickle
+import tarfile
+from dataclasses import dataclass
 from copy import deepcopy
 from pathlib import Path
 
@@ -10,8 +14,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
-from torchvision import datasets, transforms
-from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 
 SEED = 42
 BATCH = 128
@@ -20,10 +22,6 @@ TRANSFER_EPOCHS = 4
 MOBILE_SIZE = 128
 OUTPUT = Path("results")
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-AUGMENT = transforms.Compose([
-    transforms.RandomCrop(32, padding=4, padding_mode="reflect"),
-    transforms.RandomHorizontalFlip(p=0.5),
-])
 
 
 def save_plot(fig, name):
@@ -33,13 +31,73 @@ def save_plot(fig, name):
     plt.close(fig)
 
 
-# 1. Load the official CIFAR-10 training and test sets with torchvision.
+# 1. Download CIFAR-10 from the University of Toronto and read its six batches.
+CIFAR_URL = "https://cave.cs.toronto.edu/kriz/cifar-10-python.tar.gz"
+CIFAR_SHA256 = "6d958be074577803d12ecdefd02955f39262c83c16fe9348329d7fe0b5c001ce"
+
+
+def cifar_archive(root):
+    """Check the entire archive before opening any of its Python objects."""
+    path = Path(root) / "cifar-10-python.tar.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        torch.hub.download_url_to_file(CIFAR_URL, str(path), hash_prefix=CIFAR_SHA256,
+                                       progress=False)
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != CIFAR_SHA256:
+        raise ValueError(f"Invalid CIFAR-10 archive. Check or replace {path} and retry.")
+    print("Verified CIFAR-10 archive:", path)
+    return path
+
+
+@dataclass
+class Split:
+    data: np.ndarray
+    targets: np.ndarray
+    classes: list[str]
+
+
 def load_cifar10(root="./data"):
-    training = datasets.CIFAR10(root=root, train=True, download=True)
-    testing = datasets.CIFAR10(root=root, train=False, download=True)
-    print(f"CIFAR-10 | {len(training):,} training images | {len(testing):,} test images")
-    print("Classes:", ", ".join(training.classes))
+    path = cifar_archive(root)
+    print("Dataset source:", CIFAR_URL)
+    train_files = [f"data_batch_{i}" for i in range(1, 6)]
+    wanted = train_files + ["test_batch", "batches.meta"]
+    batches = {}
+    # Read only the named files in memory. No extraction to disk is needed.
+    with tarfile.open(path, "r|gz") as archive:
+        for member in archive:
+            name = Path(member.name).name
+            if member.isfile() and name in wanted:
+                with archive.extractfile(member) as stream:
+                    batches[name] = pickle.load(stream, encoding="latin1")
+    classes = batches["batches.meta"]["label_names"]
+
+    def combine(files):
+        # Each CIFAR-10 row contains 1,024 red, 1,024 green and 1,024 blue bytes.
+        pixels = np.concatenate([batches[f]["data"] for f in files])
+        labels = np.concatenate([batches[f]["labels"] for f in files])
+        return Split(pixels.reshape(-1, 3, 32, 32), labels, classes)
+
+    training = combine(train_files)
+    testing = combine(["test_batch"])
+    print(f"CIFAR-10 | {len(training.targets):,} training images | "
+          f"{len(testing.targets):,} test images")
+    print("Classes:", ", ".join(classes))
     return training, testing
+
+
+def random_crop(image):
+    padded = F.pad(image, (4, 4, 4, 4), mode="reflect")
+    top, left = torch.randint(0, 9, (2,)).tolist()
+    return padded[:, top:top + 32, left:left + 32]
+
+
+def augment_image(image):
+    crop = random_crop(image)
+    return crop.flip(-1) if torch.rand(()) < 0.5 else crop
 
 
 # Random crops and flips are applied on each training access.
@@ -51,7 +109,7 @@ class Images(TensorDataset):
     def __getitem__(self, index):
         image, label = super().__getitem__(index)
         if self.augment:
-            image = AUGMENT(image)
+            image = augment_image(image)
         return image, label
 
 
@@ -73,9 +131,8 @@ def make_data(training, testing):
 
     def subset(dataset, indices, augment=False):
         ids = rng.permutation(indices)
-        # torchvision stores CIFAR-10 as RGB uint8 arrays in NHWC order.
-        pixels = torch.from_numpy(dataset.data[ids]).permute(0, 3, 1, 2)
-        images = pixels.float().div_(255)
+        pixels = torch.from_numpy(dataset.data[ids])
+        images = pixels.float().div_(255).contiguous(memory_format=torch.channels_last)
         labels = torch.tensor(np.asarray(dataset.targets)[ids], dtype=torch.long)
         return Images(images, labels, augment)
 
@@ -113,7 +170,7 @@ def show_augmentation(train, names):
         ax.set_title(title, fontsize=11)
     for row, (label, number) in zip(axes, [("bird", 10), ("truck", 4)]):
         image = example(train, names, label, number)
-        crop = AUGMENT.transforms[0](image)
+        crop = random_crop(image)
         views = [image, image.flip(-1), crop, crop.flip(-1)]
         for ax, view in zip(row, views):
             ax.imshow(view.permute(1, 2, 0), interpolation="nearest")
@@ -171,12 +228,86 @@ def scratch_pair():
     return plain, residual
 
 
-# 3. Start both MobileNetV3 models from identical ImageNet features and heads.
+# 3. Build the MobileNetV3 Small feature extractor with PyTorch layers.
+WEIGHTS_URL = "https://download.pytorch.org/models/mobilenet_v3_small-047dcff4.pth"
+
+
+def mobile_conv(cin, cout, kernel, stride, activation=None, groups=1):
+    layers = [nn.Conv2d(cin, cout, kernel, stride, kernel // 2, groups=groups, bias=False),
+              nn.BatchNorm2d(cout, eps=0.001, momentum=0.01)]
+    if activation is not None:
+        layers.append(activation())
+    return nn.Sequential(*layers)
+
+
+class ChannelGate(nn.Module):
+    """Squeeze spatial dimensions, then learn one scale per channel."""
+    def __init__(self, channels, hidden):
+        super().__init__()
+        self.fc1 = nn.Conv2d(channels, hidden, 1)
+        self.fc2 = nn.Conv2d(hidden, channels, 1)
+
+    def forward(self, x):
+        summary = F.adaptive_avg_pool2d(x, 1)
+        scale = F.hardsigmoid(self.fc2(F.relu(self.fc1(summary))))
+        return x * scale
+
+
+class MobileBlock(nn.Module):
+    def __init__(self, cin, expanded, cout, kernel, stride, gate, activation):
+        super().__init__()
+        layers = []
+        if expanded != cin:
+            layers.append(mobile_conv(cin, expanded, 1, 1, activation))
+        layers.append(mobile_conv(expanded, expanded, kernel, stride, activation,
+                                  groups=expanded))
+        if gate:
+            layers.append(ChannelGate(expanded, gate))
+        layers.append(mobile_conv(expanded, cout, 1, 1))
+        self.block = nn.Sequential(*layers)
+        self.skip = stride == 1 and cin == cout
+
+    def forward(self, x):
+        features = self.block(x)
+        return x + features if self.skip else features
+
+
+class MobileNetSmall(nn.Module):
+    def __init__(self):
+        super().__init__()
+        # Each row gives expansion width, output width, kernel, stride and gate width.
+        layout = [
+            (16, 16, 3, 2, 8), (72, 24, 3, 2, 0), (88, 24, 3, 1, 0),
+            (96, 40, 5, 2, 24), (240, 40, 5, 1, 64), (240, 40, 5, 1, 64),
+            (120, 48, 5, 1, 32), (144, 48, 5, 1, 40), (288, 96, 5, 2, 72),
+            (576, 96, 5, 1, 144), (576, 96, 5, 1, 144),
+        ]
+        layers = [mobile_conv(3, 16, 3, 2, nn.Hardswish)]
+        cin = 16
+        for i, (expanded, cout, kernel, stride, gate) in enumerate(layout):
+            activation = nn.ReLU if i < 3 else nn.Hardswish
+            layers.append(MobileBlock(cin, expanded, cout, kernel, stride, gate, activation))
+            cin = cout
+        layers.append(mobile_conv(cin, 576, 1, 1, nn.Hardswish))
+        self.features = nn.Sequential(*layers)
+        self.avgpool = nn.AdaptiveAvgPool2d(1)
+        self.classifier = nn.Linear(576, 10)
+
+    def forward(self, x):
+        return self.classifier(self.avgpool(self.features(x)).flatten(1))
+
+
 def transfer_pair():
     torch.manual_seed(SEED)
-    frozen = mobilenet_v3_small(weights=MobileNet_V3_Small_Weights.DEFAULT)
+    frozen = MobileNetSmall()
+    weights = torch.hub.load_state_dict_from_url(
+        WEIGHTS_URL, map_location="cpu", check_hash=True, weights_only=True, progress=False
+    )
+    # Use all ImageNet feature weights and leave the ten-class head freshly initialized.
+    features = {key.removeprefix("features."): value for key, value in weights.items()
+                if key.startswith("features.")}
+    frozen.features.load_state_dict(features, strict=True)
     frozen.features.requires_grad_(False)
-    frozen.classifier = nn.Linear(frozen.classifier[0].in_features, 10)
     partial = deepcopy(frozen)
     partial.features[-2:].requires_grad_(True)
     return frozen, partial
